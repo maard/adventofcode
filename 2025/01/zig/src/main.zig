@@ -1,6 +1,6 @@
 const std = @import("std");
 
-const filename = "input";
+const filename = "../input";
 
 pub fn main() !void {
     var file = try std.fs.cwd().openFile(filename, .{});

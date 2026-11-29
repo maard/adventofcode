@@ -7,22 +7,21 @@ pub fn main() !void {
     var file = try std.fs.cwd().openFile(filename, .{});
     defer file.close();
 
-    try part1(file);
-    // try part(file, 2);
+    try parts(file);
 }
 
 const Machine = struct {
     allocator: std.mem.Allocator,
     lamps: u32,
     buttons: std.ArrayList(u16),
-    joltage: std.ArrayList(u16),
+    joltage: u256, // std.ArrayList(u16),
 
     fn init(allocator: std.mem.Allocator, line: []const u8) !*Machine {
         var m = try allocator.create(Machine);
         m.allocator = allocator;
         m.lamps = 0;
         m.buttons = std.ArrayList(u16).empty;
-        m.joltage = std.ArrayList(u16).empty;
+        m.joltage = 0;
         var it = std.mem.splitScalar(u8, line, ' ');
         while (it.next()) |part| {
             if (part[0] == '[') {
@@ -42,9 +41,11 @@ const Machine = struct {
                 try m.buttons.append(allocator, mask);
             } else {
                 var it2 = std.mem.splitScalar(u8, part[1 .. part.len - 1], ',');
+                var i: u8 = 0;
                 while (it2.next()) |num_s| {
                     const n = try std.fmt.parseUnsigned(u16, num_s, 10);
-                    try m.joltage.append(allocator, n);
+                    m.joltage |= @as(u256, n) << @truncate(i * 16);
+                    i += 1;
                 }
             }
         }
@@ -53,7 +54,6 @@ const Machine = struct {
 
     fn deinit(self: *Machine) void {
         self.buttons.deinit(self.allocator);
-        self.joltage.deinit(self.allocator);
     }
 
     fn print(self: *Machine) void {
@@ -62,11 +62,51 @@ const Machine = struct {
         for (0..self.buttons.items.len) |i| {
             std.debug.print("\t{b:13} {d}\n", .{ self.buttons.items[i], self.buttons.items[i] });
         }
-        std.debug.print("joltage: {any}\n", .{self.joltage.items});
+        std.debug.print("joltage: {x}\n", .{self.joltage});
     }
 };
 
-fn part1(file: std.fs.File) !void {
+const Joltage = struct {
+    const Self = @This();
+    presses: u256,
+    sum: u256,
+
+    fn num_presses(self: *Self) u16 {
+        var n = self.presses;
+        var result: u16 = 0;
+        while (n > 0) : (n >>= 16) {
+            result += @intCast(n & 0xff);
+        }
+        return result;
+    }
+
+    fn compare_w_target(self: *Self, target: u256) i2 {
+        if (self.sum < target) return -1 else if (self.sum == target) return 0 else return 1;
+    }
+
+    fn press(self: *Self, button: u16, button_index: usize, target: u256) i2 {
+        std.debug.print("pressing: [{x} {x}] <- {x} [{d}]\n", .{ self.presses, self.sum, button, button_index });
+        var bit: u8 = 0;
+        var btn = button;
+        while (btn > 0) : (bit += 16) {
+            std.debug.print("btn {d}, bit {d}\n", .{ btn, bit });
+            if ((btn & 1) != 0) {
+                const digit: u256 = @as(u256, 1) << bit;
+                self.sum += digit;
+                btn >>= 1;
+            }
+        }
+        self.presses += @as(u256, 1) << (@as(u8, @intCast(button_index)) * 16);
+
+        return self.compare_w_target(target);
+    }
+
+    fn print(self: *Self) void {
+        std.debug.print("joltage <{x} {x}>\n", .{ self.presses, self.sum });
+    }
+};
+
+fn parts(file: std.fs.File) !void {
     const allocator = std.heap.page_allocator;
 
     var result1: usize = 0;
@@ -79,7 +119,7 @@ fn part1(file: std.fs.File) !void {
         defer m.deinit();
         m.print();
         const len1 = bfs_xor(m);
-        const len2 = bfs_inc(m);
+        const len2 = bfs_joltage(m);
 
         std.debug.print("len1 = {d}, len2 = {d}\n", .{ len1, len2 });
 
@@ -132,48 +172,36 @@ fn bfs_xor(m: *const Machine) usize {
     return length;
 }
 
-fn bfs_inc(m: *const Machine) usize {
-    var path = [_]u16{NOT_VISITED} ** MAX_SIZE;
-    var queue = [_]u16{0} ** MAX_SIZE;
-
-    var target: u256 = 0;
+fn bfs_joltage(m: *const Machine) usize {
+    var queue: [MAX_SIZE]Joltage = std.mem.zeroes([MAX_SIZE]Joltage);
     var head: usize = 0;
     var tail: usize = 1;
-    path[0] = 0;
-
-    for (m.joltage.items, 0..) |v, i| {
-        const mask: u256 = @as(u256, v) << (@as(u8, @intCast(i)) * 16);
-        target |= mask;
-    }
+    var found = false;
+    var result: Joltage = undefined;
 
     while (head < tail) {
         const v = queue[head];
         head += 1;
 
-        if (v == m.lamps) {
+        if (v.sum == m.joltage) {
             break;
         }
 
-        for (m.buttons.items) |mask| {
-            const next = v ^ mask;
-
-            if (path[next] == NOT_VISITED) {
-                path[next] = v;
-                queue[tail] = next;
+        for (m.buttons.items, 0..) |button, i| {
+            var pressed = v;
+            const press_result = pressed.press(button, i, m.joltage);
+            if (press_result < 0) {
+                queue[tail] = pressed;
                 tail += 1;
+            } else if (press_result == 0) {
+                found = true;
+                result = v;
             }
         }
     }
-    // std.debug.print("matched, tracing the path\n", .{});
 
-    // trace back the path
-    var length: usize = 0;
-    var v = m.lamps;
-    while (v != 0) {
-        v = path[v];
-        length += 1;
-    }
-    return length;
+    std.debug.assert(found);
+    return @intCast(result.num_presses());
 }
 
 pub const LineIterator = struct {
