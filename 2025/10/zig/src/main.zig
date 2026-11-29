@@ -56,15 +56,57 @@ const Machine = struct {
         self.buttons.deinit(self.allocator);
     }
 
-    fn print(self: *Machine) void {
+    fn print(self: *Machine) !void {
         std.debug.print("*** lamps: {b:13} {d}\n", .{ self.lamps, self.lamps });
         std.debug.print("buttons: {d}\n", .{self.buttons.items.len});
         for (0..self.buttons.items.len) |i| {
             std.debug.print("\t{b:13} {d}\n", .{ self.buttons.items[i], self.buttons.items[i] });
         }
-        std.debug.print("joltage: {x}\n", .{self.joltage});
+        var joltage_buf: [50]u8 = undefined;
+        std.debug.print("joltage: {s}\n", .{try format_u256(&joltage_buf, self.joltage)});
     }
 };
+
+fn add_u256_u16(value: u256, a: u16) u256 {
+    var result = value;
+    var aa = a;
+    var bit: u8 = 0;
+    while (aa > 0) : (bit += 16) {
+        if ((aa & 1) != 0) {
+            const digit: u256 = @as(u256, 1) << bit;
+            result += digit;
+        }
+        aa >>= 1;
+    }
+    return result;
+}
+
+fn format_u256(buf: []u8, value: u256) ![]u8 {
+    var v = value;
+
+    if (v == 0) {
+        buf[0] = '0';
+        return buf[0..1];
+    }
+
+    var w = std.io.Writer.fixed(buf);
+    var first = true;
+
+    while (v > 0) {
+        const v2 = @as(u16, @truncate(v & 0xffff));
+        if (!first) {
+            try w.writeByte(' ');
+        }
+
+        try w.printInt(v2, 10, .lower, .{});
+
+        // try w.print("{d}", .{v2});
+        v >>= 16;
+
+        first = false;
+    }
+    return w.buffered();
+}
 
 const Joltage = struct {
     const Self = @This();
@@ -84,19 +126,31 @@ const Joltage = struct {
         if (self.sum < target) return -1 else if (self.sum == target) return 0 else return 1;
     }
 
-    fn press(self: *Self, button: u16, button_index: usize, target: u256) i2 {
-        std.debug.print("pressing: [{x} {x}] <- {x} [{d}]\n", .{ self.presses, self.sum, button, button_index });
+    fn press(self: *Self, button: u16, button_index: usize, target: u256) !i2 {
+        var presses_buf: [50]u8 = undefined;
+        var sum_buf: [50]u8 = undefined;
+
+        std.debug.print("   pressing: [{s}] [{s}] <- {x} [{d}]\n", .{
+            try format_u256(&presses_buf, self.presses),
+            try format_u256(&sum_buf, self.sum),
+            button,
+            button_index,
+        });
         var bit: u8 = 0;
         var btn = button;
         while (btn > 0) : (bit += 16) {
-            std.debug.print("btn {d}, bit {d}\n", .{ btn, bit });
             if ((btn & 1) != 0) {
                 const digit: u256 = @as(u256, 1) << bit;
                 self.sum += digit;
-                btn >>= 1;
             }
+            btn >>= 1;
         }
         self.presses += @as(u256, 1) << (@as(u8, @intCast(button_index)) * 16);
+
+        std.debug.print("after press: [{s}] [{s}]\n", .{
+            try format_u256(&presses_buf, self.presses),
+            try format_u256(&sum_buf, self.sum),
+        });
 
         return self.compare_w_target(target);
     }
@@ -117,21 +171,22 @@ fn parts(file: std.fs.File) !void {
     while (try it.next()) |line| {
         const m = try Machine.init(allocator, line);
         defer m.deinit();
-        m.print();
+        try m.print();
         const len1 = bfs_xor(m);
-        const len2 = bfs_joltage(m);
+        const len2 = try bfs_joltage(m);
 
         std.debug.print("len1 = {d}, len2 = {d}\n", .{ len1, len2 });
 
         result1 += len1;
         result2 += len2;
+        break;
     }
 
     std.debug.print("buttons: {d}\n", .{result1});
     std.debug.print("joltage: {d}\n", .{result2});
 }
 
-const MAX_SIZE = 0xffff;
+const MAX_SIZE = 200_000;
 const NOT_VISITED = 0xff;
 
 fn bfs_xor(m: *const Machine) usize {
@@ -172,12 +227,13 @@ fn bfs_xor(m: *const Machine) usize {
     return length;
 }
 
-fn bfs_joltage(m: *const Machine) usize {
+fn bfs_joltage(m: *const Machine) !usize {
     var queue: [MAX_SIZE]Joltage = std.mem.zeroes([MAX_SIZE]Joltage);
     var head: usize = 0;
     var tail: usize = 1;
     var found = false;
     var result: Joltage = undefined;
+    var j: usize = 0;
 
     while (head < tail) {
         const v = queue[head];
@@ -189,7 +245,7 @@ fn bfs_joltage(m: *const Machine) usize {
 
         for (m.buttons.items, 0..) |button, i| {
             var pressed = v;
-            const press_result = pressed.press(button, i, m.joltage);
+            const press_result = try pressed.press(button, i, m.joltage);
             if (press_result < 0) {
                 queue[tail] = pressed;
                 tail += 1;
@@ -198,6 +254,8 @@ fn bfs_joltage(m: *const Machine) usize {
                 result = v;
             }
         }
+        j += 1;
+        if (j > 20000) break;
     }
 
     std.debug.assert(found);
